@@ -306,6 +306,54 @@ class TestRepairJson(unittest.TestCase):
         self.assertEqual(event["summary"], "Repaired Event")
         self.assertEqual(event["location"], "Room 42")
 
+    def test_single_quoted_strings_and_escapes(self):
+        """Single-quoted keys/values with escapes and mixed JSON literals repair cleanly."""
+        malformed = (
+            "{summary: 'It\\'s a \"great\" day', "
+            "'location': 'Zaragoza', "
+            "allDay: false, "
+            "score: 12.5}"
+        )
+        result = self._loads(malformed)
+        self.assertEqual(result["summary"], 'It\'s a "great" day')
+        self.assertEqual(result["location"], "Zaragoza")
+        self.assertIs(result["allDay"], False)
+        self.assertEqual(result["score"], 12.5)
+
+    def test_unrecognized_characters_do_not_hang(self):
+        """Characters outside quotes like /, ., `, (, ) or unmatched ' terminate."""
+        for bad_input in (
+            "{summary: 'unclosed",
+            "{url: https://example.com/a.b?x=1&y=2}",
+            "{summary: `Event` (test); price: €10}",
+            "{summary: \"ok\" // trailing comment}",
+        ):
+            with self.subTest(bad_input=bad_input):
+                repaired = repair_json(bad_input)
+                self.assertIsInstance(repaired, str)
+
+    @patch("manage_agenda.extraction.format_time")
+    def test_get_event_from_llm_does_not_hang_on_unrepairable_punctuation(
+        self, mock_format_time
+    ):
+        """get_event_from_llm returns JsonError without hanging on punctuation in repair."""
+        from manage_agenda.extraction import get_event_from_llm
+
+        mock_format_time.return_value = "0h 0m 0.50s"
+        mock_model = MagicMock()
+        mock_model.model_name = "test-model"
+        mock_model.generate_text.return_value = (
+            "{summary: 'Event' // invalid comment\n"
+            " location: https://example.com/room}"
+        )
+
+        event, vcal_json, _ = get_event_from_llm(
+            mock_model, "prompt", post_id="hang_regression_test", verbose=False
+        )
+
+        self.assertIsNone(event)
+        self.assertEqual(vcal_json, "JsonError")
+
 
 class TestRepairDatetime(unittest.TestCase):
     """Tests for repair_datetime and repair_event_datetimes."""

@@ -90,14 +90,41 @@ def extract_json(text):
     return text
 
 
+def _copy_quoted_string(text, start, quote_char):
+    """Consume a quoted string from ``text[start:]`` as a JSON double-quoted string."""
+    out = ['"']
+    i = start + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        i += 1
+        if ch == '\\' and i < n:
+            nxt = text[i]
+            i += 1
+            if quote_char == "'" and nxt == "'":
+                out.append("'")
+            else:
+                out.append('\\')
+                out.append(nxt)
+        elif ch == quote_char:
+            out.append('"')
+            break
+        elif quote_char == "'" and ch == '"':
+            out.append('\\"')
+        else:
+            out.append(ch)
+    return ''.join(out), i
+
+
 def repair_json(text):
     """Attempt to fix common LLM JSON formatting errors.
 
-    Handles the most frequent mistake: bare (unquoted) keys and unquoted
-    simple string values, e.g.  ``{summary: "foo", location: bar}``.
+    Handles bare (unquoted) keys, unquoted simple string values, and
+    single-quoted strings, e.g. ``{summary: 'foo', location: bar}``.
 
-    The implementation walks the text character by character, correctly
-    skipping over already-quoted strings, so it never double-quotes content.
+    The implementation walks the text character by character, skipping over
+    already-quoted strings and advancing past unrecognized characters so it
+    always terminates.
 
     Returns the repaired string, which may still need ``json.loads`` /
     ``ast.literal_eval`` to validate.
@@ -109,51 +136,46 @@ def repair_json(text):
     while i < n:
         ch = text[i]
 
-        # --- already-quoted string: copy verbatim (handle \\" escapes) ---
-        if ch == '"':
-            out.append(ch)
-            i += 1
-            while i < n:
-                c = text[i]
-                out.append(c)
-                i += 1
-                if c == '\\' and i < n:        # skip escaped char
-                    out.append(text[i])
-                    i += 1
-                elif c == '"':
-                    break
+        # --- quoted string ('...' or "..."): normalize to double-quoted JSON ---
+        if ch in ('"', "'"):
+            quoted, i = _copy_quoted_string(text, i, ch)
+            out.append(quoted)
             continue
 
-        # --- structural / whitespace characters: copy verbatim ---
-        if ch in '{}[],:\n\r\t ' or ch.isdigit() or ch == '-':
+        # --- structural / whitespace / numeric characters: copy verbatim ---
+        if ch in '{}[],:\n\r\t .' or ch.isdigit() or ch == '-':
             out.append(ch)
             i += 1
             continue
 
         # --- bare identifier: could be a key or an unquoted value ---
-        # Collect the full word
-        j = i
-        while j < n and (text[j].isalnum() or text[j] in '_'):
-            j += 1
-        word = text[i:j]
+        if ch.isalnum() or ch == '_':
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in '_'):
+                j += 1
+            word = text[i:j]
 
-        # Peek past whitespace to see what follows
-        k = j
-        while k < n and text[k] in ' \t':
-            k += 1
+            # Peek past whitespace to see what follows
+            k = j
+            while k < n and text[k] in ' \t':
+                k += 1
 
-        if k < n and text[k] == ':':
-            # It's a bare key → quote it
-            out.append(f'"{word}"')
-        elif word in ('true', 'false', 'null'):
-            # JSON literals → keep as-is
-            out.append(word)
-        else:
-            # Bare string value → quote it
-            out.append(f'"{word}"')
+            if k < n and text[k] == ':':
+                # It's a bare key → quote it
+                out.append(f'"{word}"')
+            elif word in ('true', 'false', 'null'):
+                # JSON literals → keep as-is
+                out.append(word)
+            else:
+                # Bare string value → quote it
+                out.append(f'"{word}"')
 
-        i = j
-        continue
+            i = j
+            continue
+
+        # --- any other unrecognized character: copy verbatim and advance ---
+        out.append(ch)
+        i += 1
 
     result = ''.join(out)
     logging.debug("repair_json result: %s", result)
