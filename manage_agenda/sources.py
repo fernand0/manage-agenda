@@ -239,11 +239,36 @@ def _delete_email(args, api_src, post_id, source_name, rules=None):
                     logging.info("Label removed from email %s", post_id)
                 else:
                     label = api_src.getChannel()
-                    api_src.getClient().select(label)
+                    client = api_src.getClient()
+                    client.select(label)
                     res = api_src.deletePostId(post_id)
-                    logging.info("State: %s", api_src.getClient().state)
+                    if isinstance(res, dict):
+                        delete_succeeded = res.get("success", False)
+                    else:
+                        delete_succeeded = "Fail!" not in str(res)
+                    if delete_succeeded:
+                        expunge_status, expunge_data = client.expunge()
+                        logging.info(
+                            "Expunge result: (%s), %s",
+                            expunge_status,
+                            expunge_data,
+                        )
+                        if expunge_status != "OK":
+                            delete_succeeded = False
+                            logging.error(
+                                "Could not expunge deleted email %s: %s",
+                                post_id,
+                                expunge_data,
+                            )
+                    logging.info("State: %s", client.state)
                 logging.info("Res: %s", res)
-                if "Fail!" not in res:
+                if "imap" in api_src.service.lower():
+                    success = delete_succeeded
+                elif isinstance(res, dict):
+                    success = res.get("success", False)
+                else:
+                    success = "Fail!" not in str(res)
+                if success:
                     logging.info("Email %s processed successfully", post_id)
                     return  # Success
             except Exception as e:
@@ -586,7 +611,9 @@ def process_email_cli(args, model, selected_source=None, rules=None):
 
         def item_cleaner(post, i, post_id):
             if "imap" in api_src.service.lower():
-                post_pos = i + 1
+                # IMAP post IDs are sequence numbers; they may not match the
+                # position in the filtered list returned by the server.
+                post_pos = api_src.getPostId(post)
             else:
                 post_pos = post_id
             _delete_email(args, api_src, post_pos, selected_source, rules=rules)

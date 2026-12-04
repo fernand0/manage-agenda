@@ -328,10 +328,13 @@ class TestSourceUtilities(unittest.TestCase):
         args = Args(interactive=False, delete=True)
         mock_api_src = MagicMock()
         mock_api_src.service = "imap"
+        mock_api_src.deletePostId.return_value = {"success": True}
+        mock_api_src.getClient.return_value.expunge.return_value = ("OK", [None])
 
         _delete_email(args, mock_api_src, "post123", "test_source")
 
         mock_api_src.deletePostId.assert_called_once_with("post123")
+        mock_api_src.getClient().expunge.assert_called_once_with()
 
     def test_delete_email_retry(self):
         """Test _delete_email with connection error and retry."""
